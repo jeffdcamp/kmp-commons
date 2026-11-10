@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-11-10
+
 ### Changed
 - Version updates: AGP 9.5.1, Gradle 9.9.0, Kotlin 2.4.21, kotlinx.serialization 1.12.0, DataStore 1.3.0,
   Ktor 3.6.1, Versions plugin 0.67.0.
