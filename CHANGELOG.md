@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Version updates: AGP 9.5.1, Gradle 9.9.0, Kotlin 2.4.21, kotlinx.serialization 1.12.0, DataStore 1.3.0,
+  Ktor 3.6.1, Versions plugin 0.67.0.
+
+### Fixed
+- `NetworkUtil` (Apple): `isConnected()` and `isActiveNetworkMetered()` no longer answer "not connected" right after
+  the instance is created. NWPathMonitor reports the current path asynchronously, and until it did, every check
+  returned false, so an online device read as offline at launch. A check made before the first path now waits for it,
+  up to 500 ms, and logs a warning if none arrives. Only that first wait can time out: until a path arrives, later
+  checks answer "not connected" at once, so a monitor that never reports doesn't stall every check.
+- `NetworkUtil` (Apple): the path monitors, including `connectionInfoFlow()`'s, deliver on a private serial queue
+  instead of the main queue, so a busy or blocked main thread no longer delays connectivity updates.
+
 ## [1.9.0] - 2026-10-07
 
 ### Added
