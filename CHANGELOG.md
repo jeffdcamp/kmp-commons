@@ -5,7 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.11.0] - 2026-11-27
+
+### Changed
+- **Behavior change** — `Uri` getters now return decoded values consistently, like Ktor's `Url` and `android.net.Uri`
+  (plain names are decoded, `encoded*` names are raw). This changes what `path` and `pathSegments` return for any URI
+  with percent-encoded characters; callers that need the raw value should use the new `encodedPath`.
+  - `Uri.path` is now decoded (e.g. "https://example.com/a%20b/caf%C3%A9" -> "/a b/café"; was "/a%20b/caf%C3%A9").
+    Leading and trailing "/" are kept as before.
+  - `Uri.pathSegments` are now decoded (-> ["a b", "café"]). An encoded "/" (%2F) is decoded inside its segment without
+    splitting it ("/a%2Fb/c" -> ["a/b", "c"]; was ["a%2Fb", "c"]). Empty segments are still dropped.
+  - `Uri.Builder.path()` now takes decoded text and encodes it (same as `android.net.Uri.Builder.path()`); it used to
+    take raw text. Use the new `Uri.Builder.encodedPath()` to set already-encoded text.
+
+### Added
+- `Uri.encodedPath`, `Uri.encodedQuery`, `Uri.encodedFragment` (raw text) and `Uri.lastPathSegment` (decoded).
+- `Uri.Builder.encodedPath()`.
+
+### Fixed
+- `Uri.parse()`: a relative URI with "://" in its query or fragment (e.g. "/path?u=https://x.com") is no longer treated
+  as absolute.
+- `Uri.parse()`: a relative path without a leading "/" (e.g. "foo/bar") no longer loses its first segment.
+- `Uri.parse()`: leading and trailing whitespace is now trimmed for relative URIs too (as Ktor already did for absolute
+  ones); " /foo" was parsed with a broken host.
+- `Uri.Builder.clearQuery()` now also removes a trailing "?" (e.g. from a parsed "/p?").
+- `Uri.toString()` of a relative URI now writes the fragment encoded (it wrote the decoded text) and keeps the query
+  as it was parsed (it re-encoded the decoded values), so `Uri.parse(uri.toString())` round-trips.
 
 ## [1.10.0] - 2026-11-10
 

@@ -5,90 +5,119 @@ import io.ktor.http.URLBuilder
 import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import io.ktor.http.appendPathSegments
+import io.ktor.http.decodeURLPart
+import io.ktor.http.encodeURLPath
 import io.ktor.http.encodedPath
-import io.ktor.http.formUrlEncode
 
 /**
- * A KMP-friendly URI wrapper backed by Ktor's URLBuilder.
- * Supports both absolute URLs (https://example.com) and relative URIs (/path?query).
+ * A KMP-friendly URI wrapper backed by Ktor's [Url].
+ * Supports both absolute URLs ("https://example.com") and relative URIs ("/path?query", "path/to").
+ *
+ * Like Ktor's [Url] and android.net.Uri, the plain property names return decoded values ([path], [pathSegments],
+ * [fragment], [getQueryParameter]) and the `encoded*` names return the raw, percent-encoded text ([encodedPath],
+ * [encodedQuery], [encodedFragment]). [toString] returns the encoded form, and `Uri.parse(uri.toString())` gives an
+ * equivalent Uri.
+ *
+ * Create one with [parse], [String.toUri] or [Builder].
  */
 class Uri private constructor(
     private val delegate: Url,
-    private val isRelative: Boolean
+    private val isRelative: Boolean,
+    // false for a relative path without a leading "/" (e.g. "foo/bar"); it is parsed with a "/" added
+    private val hasLeadingSlash: Boolean = true,
 ) {
-    /**
-     * The encoded path component.
-     */
-    val path: String get() = delegate.encodedPath
+    /** The raw, percent-encoded path (e.g. "/a%20b/caf%C3%A9"), or "" if there is none. */
+    val encodedPath: String get() = delegate.encodedPath.stripAddedLeadingSlash()
 
     /**
-     * The scheme (for example, `https`) or `null` for relative URIs.
+     * The decoded path (e.g. "/a b/café"), or "" if there is none. Leading and trailing "/" are kept as-is.
+     *
+     * An encoded "/" (%2F) is decoded to "/" (same as android.net.Uri.getPath()); use [pathSegments] or [encodedPath]
+     * if that difference matters.
      */
+    val path: String get() = encodedPath.decodeURLPart()
+
+    /**
+     * The decoded path segments, without empty segments (same as android.net.Uri.getPathSegments()).
+     *
+     * An encoded "/" (%2F) stays inside its segment: "/a%2Fb/c" -> ["a/b", "c"].
+     */
+    val pathSegments: List<String> get() = delegate.rawSegments.filter { it.isNotEmpty() }
+
+    /** The decoded last path segment, or null if there are no path segments. */
+    val lastPathSegment: String? get() = delegate.rawSegments.lastOrNull { it.isNotEmpty() }
+
+    /** The lowercase scheme (e.g. "https"), or null for a relative Uri. */
     val scheme: String? get() = if (isRelative) null else delegate.protocol.name
 
-    /**
-     * The host or `null` for relative URIs.
-     */
+    /** The host (e.g. "example.com"), or null for a relative Uri. */
     val host: String? get() = if (isRelative) null else delegate.host
 
-    /**
-     * The port number.
-     */
+    /** The port, or the scheme's default port (e.g. 443 for "https") when none is given. */
     val port: Int get() = delegate.port
 
-    /**
-     * The fragment component (without the `#` prefix).
-     */
+    /** The decoded fragment (text after "#"), or "" if there is none. */
     val fragment: String get() = delegate.fragment
 
-    /**
-     * Path segments split on `/`, excluding empty segments.
-     *
-     * Mirrors Android's `Uri.pathSegments` behavior.
-     */
-    val pathSegments: List<String>get() = path.trimStart('/').split('/').filter { it.isNotEmpty() }
+    /** The raw, percent-encoded fragment (text after "#"), or "" if there is none. */
+    val encodedFragment: String get() = delegate.encodedFragment
 
-    /**
-     * Query parameters.
-     */
+    /** The raw, percent-encoded query (text after "?", without the "#fragment"), or "" if there is none. */
+    val encodedQuery: String get() {
+        // Not delegate.encodedQuery: it finds a "?" inside the fragment ("/p#a?b" -> "b")
+        val url = delegate.toString()
+        val fragmentStart = url.indexOf('#').takeIf { it != -1 } ?: url.length
+        val queryStart = url.indexOf('?')
+        return if (queryStart == -1 || queryStart > fragmentStart) "" else url.substring(queryStart + 1, fragmentStart)
+    }
+
+    /** The decoded query parameters ("+" is decoded to a space). */
     val parameters: Parameters get() = delegate.parameters
 
     /**
-     * Returns the first value for the given query parameter key, or `null` if absent.
+     * Gets the first value of a query parameter.
      *
-     * @param key The query parameter key to look up.
-     * @return The first value for [key], or `null` if missing.
+     * @param key the decoded parameter name
+     * @return the first decoded value ("+" is decoded to a space), or null if [key] is not present or has no value
+     * (e.g. "?flag" or "?flag="; use [parameters] `.contains(key)` to check for those)
      */
     fun getQueryParameter(key: String): String? = parameters[key]
 
     /**
-     * Returns all values for the given query parameter key, or `null` if absent.
+     * Gets all values of a query parameter.
      *
-     * @param key The query parameter key to look up.
-     * @return All values for [key], or `null` if missing.
+     * @param key the decoded parameter name
+     * @return all decoded values, in order; an empty list if [key] has no value (e.g. "?flag"); null if [key] is not
+     * present
      */
     fun getQueryParameters(key: String): List<String>? = parameters.getAll(key)
 
     /**
-     * Creates a mutable Builder initialized with this Uri's state.
+     * Creates a [Builder] to make a changed copy of this Uri. This Uri is not changed.
      *
-     * @return A new [Builder] seeded with this Uri's values.
+     * @return a new Builder initialized with this Uri's scheme, host, port, path, query and fragment
      */
     fun newBuilder(): Builder {
-        return Builder(URLBuilder(delegate), isRelative)
+        return Builder(URLBuilder(delegate), isRelative, hasLeadingSlash)
     }
 
+    /**
+     * Gets the encoded text of this Uri.
+     *
+     * @return the full encoded Uri (e.g. "https://example.com/a%20b?q=1#top"), or for a relative Uri the encoded path,
+     * query and fragment (e.g. "/a%20b?q=1#top"); "" for an empty relative Uri
+     */
     override fun toString(): String {
         return if (isRelative) {
             buildString {
-                append(delegate.encodedPath)
-                if (!delegate.parameters.isEmpty()) {
+                append(encodedPath)
+                if (encodedQuery.isNotEmpty() || delegate.trailingQuery) {
                     append("?")
-                    append(delegate.parameters.formUrlEncode())
+                    append(encodedQuery)
                 }
-                if (delegate.fragment.isNotEmpty()) {
+                if (encodedFragment.isNotEmpty()) {
                     append("#")
-                    append(delegate.fragment)
+                    append(encodedFragment)
                 }
             }
         } else {
@@ -96,24 +125,40 @@ class Uri private constructor(
         }
     }
 
+    private fun String.stripAddedLeadingSlash(): String {
+        return if (isRelative && !hasLeadingSlash) removePrefix("/") else this
+    }
+
     companion object {
-        private const val DUMMY_BASE = "https://dummy"
+        private const val DUMMY_BASE = "dummy://dummy"
+
+        // An absolute URI starts with "scheme://" (RFC 3986 scheme characters); "://" later in the query or fragment
+        // (e.g. "/path?u=https://x.com") does not make it absolute.
+        private val ABSOLUTE_URI_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*://")
 
         /**
-         * Parses the given string into a [Uri].
+         * Parses an absolute URL or a relative URI. It never throws.
          *
-         * Supports absolute URLs (containing `://`) and relative URIs. Relative
-         * URIs are parsed against an internal dummy base and then treated as relative.
-         *
-         * @param uriString The string to parse.
-         * @return The parsed [Uri], or a relative empty [Uri] if parsing fails.
+         * @param uriString encoded text, such as "https://example.com/a%20b?q=1#top", "/path?q=1" or "path/to";
+         * leading and trailing whitespace is ignored. It is absolute only if it starts with "scheme://".
+         * @return the parsed Uri, or an empty relative Uri if [uriString] can't be parsed (e.g. a malformed "%" in the
+         * query or fragment)
          */
         fun parse(uriString: String): Uri {
-            val isRelative = !uriString.contains("://")
-            val parseTarget = if (isRelative) "$DUMMY_BASE$uriString" else uriString
+            // Ktor trims absolute urls; trim here too so a relative uri's leading whitespace isn't added after the dummy base
+            val trimmed = uriString.trim()
+            val isRelative = !ABSOLUTE_URI_REGEX.containsMatchIn(trimmed)
+            // A relative path without a leading "/" (e.g. "foo/bar") would otherwise be appended to the dummy host
+            // ("dummy://dummyfoo/bar") and lose its first segment
+            val hasLeadingSlash = !isRelative || trimmed.isEmpty() || trimmed[0] in "/?#"
+            val parseTarget = when {
+                !isRelative -> trimmed
+                hasLeadingSlash -> "$DUMMY_BASE$trimmed"
+                else -> "$DUMMY_BASE/$trimmed"
+            }
 
             return try {
-                Uri(Url(parseTarget), isRelative)
+                Uri(Url(parseTarget), isRelative, hasLeadingSlash)
             } catch (ignore: Exception) {
                 // Fallback for empty or extremely malformed strings
                 Uri(Url(DUMMY_BASE), true)
@@ -122,33 +167,36 @@ class Uri private constructor(
     }
 
     /**
-     * A Mutable Builder for KmpUri.
+     * A mutable builder for [Uri]. Every setter returns this builder so calls can be chained.
+     *
+     * A new Builder makes a relative Uri; setting a [scheme] or [host] makes it absolute.
      */
     class Builder internal constructor(
         private val urlBuilder: URLBuilder,
-        private var isRelative: Boolean
+        private var isRelative: Boolean,
+        private var hasLeadingSlash: Boolean = true,
     ) {
         /**
-         * Creates a builder initialized to a relative URI.
+         * Creates an empty Builder for a relative Uri.
          */
         constructor() : this(URLBuilder(DUMMY_BASE), true)
 
         /**
-         * Sets the scheme and marks the URI as absolute.
+         * Sets the scheme and makes the Uri absolute.
          *
-         * @param scheme The URI scheme (for example, `https`).
-         * @return This [Builder] for chaining.
+         * @param scheme the scheme without "://" (e.g. "https" or "gospellibrary")
+         * @return this builder
          */
         fun scheme(scheme: String) = apply {
-            urlBuilder.protocol = URLProtocol.Companion.createOrDefault(scheme)
+            urlBuilder.protocol = URLProtocol.createOrDefault(scheme)
             isRelative = false // If you set a scheme, it's no longer relative
         }
 
         /**
-         * Sets the host and marks the URI as absolute.
+         * Sets the host and makes the Uri absolute.
          *
-         * @param host The host name.
-         * @return This [Builder] for chaining.
+         * @param host the host (e.g. "example.com")
+         * @return this builder
          */
         fun host(host: String) = apply {
             urlBuilder.host = host
@@ -156,40 +204,53 @@ class Uri private constructor(
         }
 
         /**
-         * Replaces the encoded path.
+         * Sets the path from decoded text; it is encoded, keeping "/" as the segment separator
+         * (same as android.net.Uri.Builder.path()).
          *
-         * @param path The encoded path to set.
-         * @return This [Builder] for chaining.
+         * @param path decoded text (e.g. "/a b/café"); use [encodedPath] to set already-encoded text
+         * @return this builder
          */
-        fun path(path: String) = apply {
-            urlBuilder.encodedPath = path
+        fun path(path: String) = encodedPath(path.encodeURLPath())
+
+        /**
+         * Sets the path from already percent-encoded text; it is used as-is
+         * (same as android.net.Uri.Builder.encodedPath()).
+         *
+         * @param encodedPath raw, percent-encoded text (e.g. "/a%20b/caf%C3%A9")
+         * @return this builder
+         */
+        fun encodedPath(encodedPath: String) = apply {
+            hasLeadingSlash = encodedPath.isEmpty() || encodedPath.startsWith("/")
+            urlBuilder.encodedPath = encodedPath
         }
 
         /**
-         * Appends a single path segment.
+         * Appends decoded path segment(s) to the end of the path.
          *
-         * @param segment The path segment to append.
-         * @return This [Builder] for chaining.
+         * @param segment decoded text (e.g. "a b"); a "/" in it separates segments ("/detail/abc" adds "detail" and
+         * "abc")
+         * @return this builder
          */
         fun appendPath(segment: String) = apply {
             urlBuilder.appendPathSegments(segment)
         }
 
         /**
-         * Removes all query parameters.
+         * Removes all query parameters, and the "?" itself.
          *
-         * @return This [Builder] for chaining.
+         * @return this builder
          */
         fun clearQuery() = apply {
             urlBuilder.parameters.clear()
+            urlBuilder.trailingQuery = false // otherwise a parsed "/p?" keeps its "?"
         }
 
         /**
-         * Appends a query parameter if [value] is non-null.
+         * Adds a query parameter, keeping any existing values for [key].
          *
-         * @param key The query parameter key.
-         * @param value The value to append; ignored if `null`.
-         * @return This [Builder] for chaining.
+         * @param key decoded parameter name; it is encoded
+         * @param value decoded value; it is encoded. If null, nothing is added.
+         * @return this builder
          */
         fun appendQueryParameter(key: String, value: String?) = apply {
             if (value != null) {
@@ -198,14 +259,11 @@ class Uri private constructor(
         }
 
         /**
-         * Sets or removes a query parameter.
+         * Sets a query parameter, replacing any existing values for [key].
          *
-         * If [value] is non-null, replaces existing values with a single value.
-         * If [value] is null, removes the parameter.
-         *
-         * @param key The query parameter key.
-         * @param value The value to set, or `null` to remove.
-         * @return This [Builder] for chaining.
+         * @param key decoded parameter name; it is encoded
+         * @param value decoded value; it is encoded. If null, [key] is removed.
+         * @return this builder
          */
         fun setQueryParameter(key: String, value: String?) = apply {
             if (value != null) {
@@ -216,24 +274,29 @@ class Uri private constructor(
         }
 
         /**
-         * Sets the fragment (without the `#` prefix).
+         * Sets the fragment (text after "#").
          *
-         * @param fragment The fragment value.
-         * @return This [Builder] for chaining.
+         * @param fragment decoded text; it is encoded. "" removes the fragment.
+         * @return this builder
          */
         fun fragment(fragment: String) = apply {
             urlBuilder.fragment = fragment
         }
 
         /**
-         * Builds an immutable [Uri] from the current builder state.
+         * Creates the Uri. The builder can still be changed and built again.
          *
-         * @return The built [Uri].
+         * @return a new Uri with the values set on this builder
          */
         fun build(): Uri {
-            return Uri(urlBuilder.build(), isRelative)
+            return Uri(urlBuilder.build(), isRelative, hasLeadingSlash)
         }
     }
 }
 
+/**
+ * Parses this text as a [Uri]; see [Uri.parse].
+ *
+ * @return the parsed Uri, or an empty relative Uri if this text can't be parsed
+ */
 fun String.toUri(): Uri = Uri.parse(this)
